@@ -1,76 +1,115 @@
-# Multicore Processor with MESI Cache Coherence
+# Design and Implementation of a Multicore Processor with MESI Cache Coherence
 
-## 1. Project overview
+## Overview
 
-**Project title:** Design and Implementation of a Multicore Processor with MESI Cache Coherence
+This project implements a two-core, 16-bit RISC processor system with a private cache for each core and MESI cache coherence. The cores have independent instruction paths and share data through their caches, a serialized coherence bus, a memory controller, and shared main memory.
 
-The project builds a small 16-bit RISC processor system with two cores. A multicore processor places multiple independent processing cores in one system so they can run separate instruction streams and share memory. Each core has its own registers and instruction path, and it can issue loads and stores through a private cache.
+When multiple caches hold a word, MESI tracks whether a copy is Modified, Exclusive, Shared, or Invalid. Bus snooping and invalidations prevent a core from using a stale copy after another core writes the word.
 
-Private caches make data access faster, but they can each hold a copy of the same memory word. If one core changes its copy, another core must not keep using an old value. MESI coherence tracks each cached word as **Modified**, **Exclusive**, **Shared**, or **Invalid**, and coordinates ownership changes between caches.
+## Objectives and features
 
-The intended complete system has two independent processor cores, one private cache per core, a shared coherence bus/system, and shared main memory. Phase 1 and Phase 2 modules are implemented and individually verified. The production shared bus, its arbitration and dirty-snoop-writeback integration are Phase 3 work; the two caches are not yet connected as a complete system through a production bus.
+- Implement two independent processor cores that execute separate programs.
+- Support arithmetic, logic, load/store, branch, and jump instructions.
+- Provide private direct-mapped caches with tags, valid bits, and per-line MESI state.
+- Coordinate reads, ownership requests, invalidation, dirty data forwarding, and writeback.
+- Arbitrate cache coherence requests and memory transactions.
+- Expose cache, memory, and execution-cycle counters in the integrated system.
+- Compare equivalent single-core and dual-core workloads in a simulation benchmark.
 
-## 2. Project architecture
+## Architecture
 
-Each processor has its own instruction memory and data interface. Its data interface is designed to connect to its own private cache. The caches use coherence transactions to maintain a consistent view of shared data. The shared main memory provides two lower-level request/response ports and arbitrates between them.
+The integrated top is `multicore_mesi_system` in `processor/multicore_mesi_system.v`. Each core has its own instruction memory and private cache. The caches connect to `shared_bus`; cache fills and evictions plus bus-originated dirty writebacks pass through `memory_controller` to `shared_main_memory`.
 
 ```mermaid
 flowchart LR
-    C0[Core 0] -->|load/store request and response| P0[Private Cache 0]
-    C1[Core 1] -->|load/store request and response| P1[Private Cache 1]
-    P0 <-->|BusRd / BusRdX / BusUpgr and snoops| BUS[Shared Bus / Coherence System<br/>Phase 3 pending]
-    P1 <-->|BusRd / BusRdX / BusUpgr and snoops| BUS
-    P0 -.->|backing-memory port 0| MEM[Shared Main Memory]
-    P1 -.->|backing-memory port 1| MEM
-    BUS -.->|dirty snoop writebacks must be arbitrated| MEM
+    C0[Core 0] <-->|instruction path| I0[Instruction Memory 0]
+    C1[Core 1] <-->|instruction path| I1[Instruction Memory 1]
+    C0 <-->|data requests / responses| P0[Private Cache 0]
+    C1 <-->|data requests / responses| P1[Private Cache 1]
+    P0 <-->|coherence requests and snoops| B[Shared Coherence Bus<br/>round-robin arbitration]
+    P1 <-->|coherence requests and snoops| B
+    P0 -->|memory traffic| MC[Memory Controller<br/>three-client arbitration]
+    P1 -->|memory traffic| MC
+    B -->|dirty writeback| MC
+    MC -->|serialized requests / responses| M[Shared Main Memory]
 ```
 
-**Implemented:** Phase 1 processor and memory modules; Phase 2 `private_cache` and `mesi_controller`; a test-only two-cache coherence bus exists inside `tb_mesi_coherence.v`.
+`processor/dual_core_system.v` is the Phase 1 two-core wrapper. The full MESI integration top is `processor/multicore_mesi_system.v`.
 
-**Pending:** the reusable Phase 3 shared bus/coherence system, system integration that connects both processor cores through their caches, and arbitration that combines cache fills/evictions with dirty data written back after a snoop.
+## Processor and instruction set
 
-## 3. Completed work — Phase 1
+The processor uses 16-bit data and 16-bit instructions, eight 16-bit general-purpose registers R0–R7, and a 16-bit byte-addressed program counter. R0 is hardwired to zero. Instruction words are two bytes; sequential instruction fetch advances the PC by two. Each core has an independent combinational-read instruction memory.
 
-| Module | Responsibility |
+Supported instructions are:
+
+| Instruction | Behavior |
 |---|---|
-| `alu` | Combinational 16-bit arithmetic and logic operations. |
-| `register_file` | Eight 16-bit general-purpose registers, two asynchronous reads and one synchronous write; R0 stays zero. |
-| `control_unit` | Combinational opcode decoding into execution and memory control signals. |
-| `instruction_decoder` | Extracts opcode, register, immediate and jump-target fields from a 16-bit instruction. |
-| `instruction_fetch` | Maintains a 16-bit byte-addressed PC; advances by two bytes and supports branch, jump and enable/stall. |
-| `instruction_memory` | Configurable, combinational-read instruction storage, addressed in bytes. |
-| `load_store_unit` | Calculates effective addresses and holds load/store requests while waiting for memory/cache completion. |
-| `processor_core` | Multi-cycle FSM integrating fetch, decode, execution, register writeback and cache-facing data transactions. |
-| `dual_core_system` | Instantiates two independent processor cores and exposes separate instruction and data interfaces plus status. |
-| `shared_main_memory` | Shared 16-bit memory with two request/response ports, round-robin arbitration and configurable response latency. |
+| `ADD`, `SUB` | Register arithmetic |
+| `AND`, `OR`, `XOR`, `NOT` | Register logic |
+| `ADDI` | Add a signed immediate |
+| `LD`, `ST` | Load or store a 16-bit word using base plus signed offset |
+| `BEQ` | Branch when the compared registers are equal |
+| `JMP` | Jump to the encoded target |
 
-The core supports ADD, SUB, AND, OR, XOR, NOT, ADDI, LD, ST, BEQ and JMP. Instruction memory is separate per core. `dual_core_system` exposes independent data interfaces but does not instantiate caches or a shared coherence bus.
+The instruction decoder uses opcode bits `[15:12]`. Register and immediate fields are decoded according to the existing Verilog implementation. `ADDI`, `LD`, and `ST` use a signed six-bit immediate, so its positive range is 0 through 31.
 
-## 4. Completed work — Phase 2
+## MESI and coherence
 
-`private_cache` implements a configurable, direct-mapped cache. Each line stores a tag, 16-bit data word, valid bit and 2-bit MESI state. It detects hits and misses, serves hit data, allocates lines, replaces lines and writes back dirty victims before reusing them. `mesi_controller` provides the MESI state transition and action decode used by the cache.
+Each direct-mapped private cache line contains a tag, 16-bit data word, valid bit, and two-bit MESI state. Cache line count is configurable; the implementation assumes a power-of-two line count. Each line holds one 16-bit word, with byte address bit 0 ignored for word mapping.
 
-The implemented states are **M** (Modified), **E** (Exclusive), **S** (Shared) and **I** (Invalid). Cache misses request BusRd for reads and BusRdX for writes. A write to an S line requests BusUpgr. Snoops can downgrade a line or invalidate it; an M owner exposes its latest data so the bus can forward it or write it back. A read miss becomes E when no peer has a copy, or S when a peer does.
+| State | Meaning |
+|---|---|
+| **Modified (M)** | This cache owns the modified current value; memory can be stale. |
+| **Exclusive (E)** | This cache has the only clean copy. |
+| **Shared (S)** | Multiple caches may hold a clean copy. |
+| **Invalid (I)** | The line cannot satisfy a processor access. |
 
-This coordination prevents a cache from retaining a usable stale copy after another core obtains write ownership. The cache module has bus request/response and snoop ports, but Phase 3 must implement the production bus that serializes requests, broadcasts snoops, gathers responses and returns a result to the correct requester. For a BusRd snooping an M line, that bus must write the dirty data to memory before completing the transaction. For BusRdX, it must forward that data to the new owner.
+The bus transaction encodings are BusRd=`2'b00`, BusRdX=`2'b01`, and BusUpgr=`2'b10`. A read miss requests BusRd; a write miss requests BusRdX; a write hit on a Shared line requests BusUpgr. BusRd can downgrade a peer copy. BusRdX and BusUpgr invalidate peer copies. Modified data is forwarded on a dirty BusRdX; a dirty BusRd is written to memory before the coherence response completes.
 
-The current cache organization is one 16-bit word per line, full-word loads/stores, one outstanding CPU request per cache and one outstanding backing-memory request per cache. `CACHE_LINES` must be a power of two from 2 through 16384. Addresses are 16-bit byte addresses; `address[15:1]` is the word address and bit 0 is ignored.
+## Module guide
 
-## 5. Project folder structure
+### Processor and memory
+
+| File | Module and responsibility |
+|---|---|
+| `processor/alu.v` | Combinational ALU operations and zero flag. |
+| `processor/register_file.v` | Eight registers, two asynchronous reads, synchronous write, R0 fixed at zero. |
+| `processor/control_unit.v` | Combinational opcode-to-control decoding. |
+| `processor/instruction_decoder.v` | Opcode, register, immediate, and target field extraction. |
+| `processor/instruction_fetch.v` | PC reset, increment, branch/jump selection, and stall hold. |
+| `processor/load_store_unit.v` | Effective address and memory request/response control with wait support. |
+| `processor/processor_core.v` | Multi-cycle processor FSM and data-memory interface. Exposes an execution-cycle count. |
+| `processor/dual_core_system.v` | Two processor instances with separate instruction and data interfaces. |
+| `memory/instruction_memory.v` | Configurable instruction array with combinational reads and default program contents. |
+| `memory/shared_main_memory.v` | Shared 16-bit memory with two request ports and response delay. |
+
+### Cache and Phase 3 integration
+
+| File | Module and responsibility |
+|---|---|
+| `cache/private_cache.v` | Direct-mapped data/tag arrays, hit/miss handling, MESI state, allocation, eviction, and hit/miss counters. |
+| `cache/mesi_controller.v` | MESI state transitions and coherence actions. |
+| `bus/shared_bus.v` | Round-robin arbitration for cache coherence requests, snoop broadcast, requester response routing, and dirty BusRd writeback handshake. |
+| `memory/memory_controller.v` | Arbitrates Cache 0, Cache 1, and bus writebacks; routes response to the selected client; counts completed memory reads, writes, and transactions. |
+| `processor/multicore_mesi_system.v` | Connects two cores, instruction memories, private caches, bus, memory controller, and shared memory. Exposes PCs, halted/done signals, cache and memory counters, and per-core/system cycle counters. |
+
+## Project structure
 
 ```text
 Multicore_MESI_Project/
 ├── README.md
-├── tb_alu.vvp                 # Existing compiled simulation artifact
-├── tb_register_file.vvp       # Existing compiled simulation artifact
+├── bus/
+│   └── shared_bus.v
 ├── cache/
 │   ├── mesi_controller.v
 │   └── private_cache.v
 ├── docs/
+│   ├── CA Proposal.docx
 │   ├── phase1_integration_interfaces.md
 │   └── phase2_integration_interfaces.md
 ├── memory/
 │   ├── instruction_memory.v
+│   ├── memory_controller.v
 │   └── shared_main_memory.v
 ├── processor/
 │   ├── alu.v
@@ -79,107 +118,127 @@ Multicore_MESI_Project/
 │   ├── instruction_decoder.v
 │   ├── instruction_fetch.v
 │   ├── load_store_unit.v
+│   ├── multicore_mesi_system.v
 │   ├── processor_core.v
 │   └── register_file.v
-└── testbenches/
-    ├── tb_alu.v
-    ├── tb_control_unit.v
-    ├── tb_dual_core_system.v
-    ├── tb_instruction_decoder.v
-    ├── tb_instruction_fetch.v
-    ├── tb_instruction_memory.v
-    ├── tb_load_store_unit.v
-    ├── tb_mesi_coherence.v
-    ├── tb_mesi_controller.v
-    ├── tb_private_cache.v
-    ├── tb_processor_core.v
-    ├── tb_register_file.v
-    └── tb_shared_main_memory.v
+├── scripts/
+│   ├── run_synthesis.ps1
+│   └── synth_multicore_mesi.ys
+├── testbenches/
+│   ├── tb_alu.v
+│   ├── tb_control_unit.v
+│   ├── tb_dirty_busrdx_e2e.v
+│   ├── tb_dual_core_system.v
+│   ├── tb_instruction_decoder.v
+│   ├── tb_instruction_fetch.v
+│   ├── tb_instruction_memory.v
+│   ├── tb_load_store_unit.v
+│   ├── tb_memory_controller.v
+│   ├── tb_mesi_coherence.v
+│   ├── tb_mesi_controller.v
+│   ├── tb_multicore_mesi_system.v
+│   ├── tb_phase3_performance.v
+│   ├── tb_private_cache.v
+│   ├── tb_processor_core.v
+│   ├── tb_register_file.v
+│   ├── tb_shared_bus.v
+│   └── tb_shared_main_memory.v
+└── waveforms/
+    ├── dirty_busrdx_e2e.vcd
+    └── multicore_mesi_system.vcd
 ```
 
-The two `.vvp` files shown at the root were present during inspection; they are
-compiled simulation artifacts, not source modules. New runs can place their
-output under `/tmp` as shown below.
+## Tools
 
-## 6. Verification results
+- Verilog-2001 RTL and testbenches.
+- Icarus Verilog 13.0 and `vvp` for simulation.
+- GTKWave 3.3.128 for VCD viewing.
+- MSYS2 UCRT64 environment.
+- Yosys synthesis script is provided, but Yosys is not currently available in the checked environment.
 
-The recorded Phase 1 regression result is **124 passed, 0 failed**. The combined Phase 1 and Phase 2 regression result is **207 passed, 0 failed** across 13 testbenches. A combined Icarus Verilog compilation of the processor, cache and memory source files succeeded.
+## Simulation and testbenches
 
-Icarus Verilog reports benign `@*` sensitivity warnings for the `state_array` in `cache/private_cache.v`. These warnings appeared during cache tests and the combined source compile; the recorded tests still passed.
-
-## 7. Software and tools
-
-- **HDL:** Verilog-2001 (`iverilog -g2001`)
-- **Simulator/compiler:** Icarus Verilog
-- **Environment:** MSYS2 UCRT64
-- **Waveform viewer:** GTKWave is installed in the stated development environment. Current testbenches report results in the terminal and do not create waveform dump files by default.
-
-Open the project in an MSYS2 UCRT64 terminal:
+Run commands from the project root in an MSYS2 UCRT64 terminal:
 
 ```sh
 cd /c/Users/gs277/Multicore_MESI_Project
 ```
 
-If needed, select the UCRT64 tools in a regular MSYS2 shell:
+Example compile and run:
 
 ```sh
-export MSYSTEM=UCRT64
-export PATH=/ucrt64/bin:/usr/bin
-```
-
-Compile and run one existing testbench (example: ALU):
-
-```sh
-iverilog -g2001 -Wall -s tb_alu -o /tmp/tb_alu.vvp \
-  processor/*.v cache/*.v memory/*.v testbenches/tb_alu.v
+iverilog -g2001 -s tb_alu -o /tmp/tb_alu.vvp \
+  processor/*.v cache/*.v bus/*.v memory/*.v testbenches/tb_alu.v
 vvp /tmp/tb_alu.vvp
 ```
 
-Change `tb_alu` and the testbench path to run another test. For example, the coherence test is `tb_mesi_coherence` in `testbenches/tb_mesi_coherence.v`. To check all design sources together without a testbench:
+Replace `tb_alu` and its testbench path with another top module and testbench file. Testbench tops are named after their files, for example `tb_dirty_busrdx_e2e` in `testbenches/tb_dirty_busrdx_e2e.v`.
 
-```sh
-iverilog -g2001 -Wall -o /tmp/phase1_phase2_all.vvp \
-  processor/*.v cache/*.v memory/*.v
+### Verification status
+
+The project previously reported 308 passed and 0 failed across 16 testbenches. Subsequent counter and experiment work expanded the suite to 18 benches. Do **not** treat the expanded suite as a clean regression: Icarus currently has an unresolved abnormal exit in its `ivl.exe` parser/elaborator process. Some generated VVP files run, but that does not prove a successful fresh compile.
+
+The corrected dirty BusRdX test reported **8 passed, 0 failed** when run from a VVP file generated during an abnormal compiler run. It has not yet passed a fresh clean compilation. A full clean 18-testbench regression is pending.
+
+Counters are defined in the RTL as follows: private-cache hit/miss counts increment once per accepted processor data request; memory read/write/total counts increment on completed backing-memory response; per-core execution counts track active core cycles; and system cycles track cycles until both cores halt. The individual testbenches compare several of these counters with reference counts, but the expanded regression is not cleanly verified yet.
+
+### Previously measured benchmark (pending review)
+
+The equivalent workload benchmark previously printed these simulation measurements:
+
+| Configuration | Cycles |
+|---|---:|
+| Single-core sequential workload | 265 |
+| Dual-core concurrent workload | 151 |
+| Calculated speedup | 1.755× |
+
+These values are previously measured results and remain pending final review. They are not a completed or independently reviewed performance claim.
+
+## Waveforms
+
+Two VCD files have been generated and confirmed nonempty:
+
+- `waveforms/dirty_busrdx_e2e.vcd`
+- `waveforms/multicore_mesi_system.vcd`
+
+They have not yet been inspected in GTKWave. Open them from PowerShell with:
+
+```powershell
+C:\msys64\ucrt64\bin\gtkwave.exe waveforms\dirty_busrdx_e2e.vcd
+C:\msys64\ucrt64\bin\gtkwave.exe waveforms\multicore_mesi_system.vcd
 ```
 
-## 8. Phase 3 — remaining work
+The associated testbenches support optional dumps with `+dump`. For example, after compiling the dirty testbench:
 
-| Component or activity | Status |
-|---|---|
-| Shared bus and coherence transaction serialization | Pending |
-| Arbitration between both caches' BusRd, BusRdX and BusUpgr requests | Pending |
-| Memory controller / integration layer for shared memory traffic | Pending |
-| Connect each processor to its private cache and both caches to the bus | Pending |
-| Arbitrate cache fills, dirty evictions and dirty snoop writebacks | Pending |
-| System-level testbench for the complete connected system | Pending |
-| Concurrent execution and contention testing | Pending |
-| Performance statistics and single-core versus dual-core comparison | Pending |
+```sh
+mkdir -p waveforms
+vvp /tmp/tb_dirty_busrdx_e2e.vvp +dump
+```
 
-`shared_main_memory` already contains a round-robin arbiter for its two request ports. Phase 3 still needs to decide and implement how the shared bus or memory controller coordinates those ports with dirty snoop writebacks, which may originate from a cache other than the current memory-port requester.
+Because fresh Icarus compilation currently exits abnormally, use of a generated VVP file does not establish clean compilation.
 
-## 9. Instructions for continuing the project
+## Synthesis
 
-1. Read [Phase 1 integration interfaces](docs/phase1_integration_interfaces.md) and [Phase 2 integration interfaces](docs/phase2_integration_interfaces.md) before coding.
-2. Inspect the actual module declarations and handshake behavior in `processor_core.v`, `dual_core_system.v`, `private_cache.v` and `shared_main_memory.v`.
-3. Keep existing Phase 1 and Phase 2 modules unchanged unless an identified interface mismatch makes a small, reviewed change necessary.
-4. Implement the production bus: arbitrate cache requests, broadcast each transaction to both snoop ports, collect peer state/data and route the response only to its requester.
-5. Connect Core 0 to Cache 0 and Core 1 to Cache 1. Keep instruction memory independent for each core.
-6. Integrate memory traffic so ordinary fills and evictions, plus dirty writebacks caused by snoops, are accepted and returned without losing or duplicating a transaction.
-7. Add and run a focused testbench for every new module. Then rerun all existing testbenches and the combined source compilation.
-8. Fix interface or timing mismatches before running final system-level and concurrent-execution tests. Add performance measurements and compare one-core and two-core workloads.
+The script `scripts/synth_multicore_mesi.ys` reads the design sources, checks the hierarchy, synthesizes `multicore_mesi_system`, runs `check` and `stat`, then writes `build/multicore_mesi_system_netlist.v`. If Yosys is installed and on `PATH`, run:
 
-## 10. Important integration notes
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run_synthesis.ps1
+```
 
-### Processor to private cache
+Yosys was not found in the checked MSYS2 UCRT64 locations. Synthesis has **not** been performed and no synthesized netlist has been produced.
 
-The Phase 1 processor-facing signals are `data_request_valid`, `data_request_ready`, `data_request_write`, `data_address[15:0]`, `data_write_data[15:0]`, `data_response_valid`, `data_response_ready` and `data_read_data[15:0]`. `processor_core` holds the request fields until accepted and waits for its response. `private_cache` has corresponding `cpu_request_*` and `cpu_response_*` ports. Connect each core only to its own cache.
+## Known limitations and remaining verification
 
-### Private cache to backing memory
+- `memory_controller` currently uses port 0 of `shared_main_memory` and ties off port 1. It serializes the two cache requesters and bus writeback client to one active transaction, limiting memory throughput.
+- Icarus Verilog 13.0’s `ivl.exe` currently exits abnormally (`-1073741819`) during fresh compile attempts. This remains unresolved.
+- No Verilator fallback was found in the checked MSYS2 locations.
+- Clean compilation and execution of all 18 testbenches remains outstanding.
+- Generated VCD files have not been inspected in GTKWave.
+- Yosys synthesis and netlist verification remain outstanding.
+- The benchmark measurements above need final review; README values are labeled pending review.
 
-The cache memory signals are `memory_request_valid`, `memory_request_ready`, `memory_request_write`, `memory_address[15:0]`, `memory_write_data[15:0]`, `memory_response_valid`, `memory_response_ready` and `memory_read_data[15:0]`. These match one `shared_main_memory` request/response port (`request_validN`, `request_readyN`, `request_writeN`, `request_addressN`, `request_write_dataN`, `response_validN`, `response_readyN`, `response_read_dataN`). The requester holds request fields until valid and ready handshake; the response is consumed on response valid and ready. Memory response delay is configurable with `RESPONSE_LATENCY` (default two cycles).
+## Team
 
-### Phase 3 bus requirements and current boundaries
-
-`private_cache` exposes `bus_request_valid/ready`, `bus_request_type[1:0]`, `bus_request_address[15:0]`, `bus_response_valid/ready`, shared/data-valid/data response fields, and a broadcast snoop interface. Transaction codes are BusRd=`00`, BusRdX=`01` and BusUpgr=`10`. The bus must hold request/response fields stable through their handshakes, capture snoop data before the snooped cache changes state, serialize conflicting operations, and exclude the requester from its peer snoop result.
-
-The Phase 2 coherence testbench includes a small test-only bus and a test-specific route for M-to-S dirty data writeback. It is not a reusable Phase 3 bus and does not resolve production arbitration between both caches' normal memory requests and dirty snoop writebacks. The existing tests therefore verify the cache modules and a two-cache test scenario, not a fully integrated processor/cache/bus system. Phase 3 remains necessary before the complete project can be called finished.
+- Zunairah Sarwar (502506)
+- Tayyaba Abbasi (504288)
+- Sameen Umar (509260)
