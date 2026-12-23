@@ -49,7 +49,11 @@ module private_cache #(
     output wire [15:0] memory_write_data,
     input  [15:0]     memory_read_data,
     input             memory_response_valid,
-    output wire       memory_response_ready
+    output wire       memory_response_ready,
+
+    // Counts accepted processor accesses only; snoops are not CPU accesses.
+    output reg [31:0] cache_hit_count,
+    output reg [31:0] cache_miss_count
 );
 
     localparam [1:0] MESI_I = 2'b00;
@@ -275,6 +279,8 @@ module private_cache #(
             pending_memory_write_data <= 16'h0000;
             pending_fill_state <= MESI_I;
             processor_response_data <= 16'h0000;
+            cache_hit_count <= 32'd0;
+            cache_miss_count <= 32'd0;
             for (line = 0; line < CACHE_LINES; line = line + 1) begin
                 tag_array[line] <= {TAG_BITS{1'b0}};
                 data_array[line] <= 16'h0000;
@@ -282,6 +288,15 @@ module private_cache #(
                 state_array[line] <= MESI_I;
             end
         end else begin
+            // Count once at the processor request acceptance handshake.
+            // Waiting cycles do not repeat this event, and snoops are excluded.
+            if (cache_state == CACHE_IDLE && cpu_request_valid && cpu_request_ready) begin
+                if (cpu_line_hit)
+                    cache_hit_count <= cache_hit_count + 1'b1;
+                else
+                    cache_miss_count <= cache_miss_count + 1'b1;
+            end
+
             case (cache_state)
                 CACHE_IDLE: begin
                     if (cpu_request_valid && cpu_request_ready) begin

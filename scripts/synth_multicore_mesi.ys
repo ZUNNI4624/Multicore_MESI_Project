@@ -1,0 +1,21 @@
+# Run from the project root with: yosys -s scripts/synth_multicore_mesi.ys
+read_verilog processor/alu.v
+read_verilog processor/control_unit.v
+read_verilog processor/dual_core_system.v
+read_verilog processor/instruction_decoder.v
+read_verilog processor/instruction_fetch.v
+read_verilog processor/load_store_unit.v
+read_verilog processor/multicore_mesi_system.v
+read_verilog processor/processor_core.v
+read_verilog processor/register_file.v
+read_verilog cache/mesi_controller.v
+read_verilog cache/private_cache.v
+read_verilog bus/shared_bus.v
+read_verilog memory/instruction_memory.v
+read_verilog memory/memory_controller.v
+read_verilog memory/shared_main_memory.v
+hierarchy -check -top multicore_mesi_system
+synth -top multicore_mesi_system -flatten
+check
+stat
+write_verilog -noattr build/multicore_mesi_system_netlist.v

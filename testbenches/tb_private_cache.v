@@ -45,6 +45,8 @@ module tb_private_cache;
     wire [15:0] memory_read_data;
     wire memory_response_valid;
     wire memory_response_ready;
+    wire [31:0] cache_hit_count;
+    wire [31:0] cache_miss_count;
     wire unused_response_valid1;
     wire unused_response_ready1;
     wire [15:0] unused_response_data1;
@@ -52,6 +54,8 @@ module tb_private_cache;
     reg memory_wait_seen;
     integer memory_wait_cycles;
     integer backing_request_count;
+    reg [31:0] reference_hit_count;
+    reg [31:0] reference_miss_count;
     integer tests_run;
     integer tests_passed;
     integer tests_failed;
@@ -100,7 +104,9 @@ module tb_private_cache;
         .memory_write_data(memory_write_data),
         .memory_read_data(memory_read_data),
         .memory_response_valid(memory_response_valid),
-        .memory_response_ready(memory_response_ready)
+        .memory_response_ready(memory_response_ready),
+        .cache_hit_count(cache_hit_count),
+        .cache_miss_count(cache_miss_count)
     );
 
     tb_single_bus #(.LATENCY(2)) bus_model (
@@ -149,12 +155,20 @@ module tb_private_cache;
             memory_wait_seen <= 1'b0;
             memory_wait_cycles <= 0;
             backing_request_count <= 0;
+            reference_hit_count <= 32'd0;
+            reference_miss_count <= 32'd0;
         end else begin
             if (memory_request_valid && memory_request_ready)
                 backing_request_count <= backing_request_count + 1;
             if (memory_response_ready && !memory_response_valid) begin
                 memory_wait_seen <= 1'b1;
                 memory_wait_cycles <= memory_wait_cycles + 1;
+            end
+            if (cpu_request_valid && cpu_request_ready) begin
+                if (dut.cpu_line_hit)
+                    reference_hit_count <= reference_hit_count + 1'b1;
+                else
+                    reference_miss_count <= reference_miss_count + 1'b1;
             end
         end
     end
@@ -346,6 +360,13 @@ module tb_private_cache;
         check_condition("Delayed bus responses were observed",
                         bus_read_count > 0 && bus_write_exclusive_count > 0 &&
                         bus_upgrade_count > 0, 1'b1);
+        check_word("Cache hit counter matches accepted hit requests",
+                   cache_hit_count[15:0], reference_hit_count[15:0]);
+        check_word("Cache miss counter matches accepted miss requests",
+                   cache_miss_count[15:0], reference_miss_count[15:0]);
+        check_word("Every accepted CPU request counted once",
+                   (cache_hit_count + cache_miss_count),
+                   (reference_hit_count + reference_miss_count));
 
         $display("\nPrivate cache test summary: %0d run, %0d passed, %0d failed.",
                  tests_run, tests_passed, tests_failed);

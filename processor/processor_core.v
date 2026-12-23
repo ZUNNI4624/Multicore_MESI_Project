@@ -24,7 +24,8 @@ module processor_core #(
 
     // Status signals useful to the system and testbench.
     output wire [15:0] program_counter,
-    output wire        halted
+    output wire        halted,
+    output reg [31:0]  execution_cycle_count
 );
 
     localparam [3:0] STATE_FETCH       = 4'd0;
@@ -227,7 +228,13 @@ module processor_core #(
             operand_b_register     <= 16'h0000;
             alu_result_register    <= 16'h0000;
             branch_taken_register  <= 1'b0;
+            execution_cycle_count  <= 32'd0;
         end else begin
+            // Count each active core clock, including stalls, through the
+            // cycle that transitions into HALTED. No cycles accrue afterward.
+            if (state != STATE_HALTED)
+                execution_cycle_count <= execution_cycle_count + 1'b1;
+
             case (state)
                 STATE_FETCH: begin
                     instruction_register <= fetched_instruction;
