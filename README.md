@@ -152,7 +152,6 @@ Multicore_MESI_Project/
 
 - Verilog-2001 RTL and testbenches.
 - Icarus Verilog 13.0 and `vvp` for simulation.
-- GTKWave 3.3.128 for VCD viewing.
 - MSYS2 UCRT64 environment.
 - Yosys synthesis script is provided, but Yosys is not currently available in the checked environment.
 
@@ -201,13 +200,6 @@ Two VCD files have been generated and confirmed nonempty:
 - `waveforms/dirty_busrdx_e2e.vcd`
 - `waveforms/multicore_mesi_system.vcd`
 
-They have not yet been inspected in GTKWave. Open them from PowerShell with:
-
-```powershell
-C:\msys64\ucrt64\bin\gtkwave.exe waveforms\dirty_busrdx_e2e.vcd
-C:\msys64\ucrt64\bin\gtkwave.exe waveforms\multicore_mesi_system.vcd
-```
-
 The associated testbenches support optional dumps with `+dump`. For example, after compiling the dirty testbench:
 
 ```sh
@@ -233,7 +225,6 @@ Yosys was not found in the checked MSYS2 UCRT64 locations. Synthesis has **not**
 - Icarus Verilog 13.0’s `ivl.exe` currently exits abnormally (`-1073741819`) during fresh compile attempts. This remains unresolved.
 - No Verilator fallback was found in the checked MSYS2 locations.
 - Clean compilation and execution of all 18 testbenches remains outstanding.
-- Generated VCD files have not been inspected in GTKWave.
 - Yosys synthesis and netlist verification remain outstanding.
 - The benchmark measurements above need final review; README values are labeled pending review.
 
